@@ -1,0 +1,15 @@
+[package]
+name = "difftrim"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Delta debugging over a diff: find the smallest part of a change that still breaks a test"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+libc = "0.2"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
