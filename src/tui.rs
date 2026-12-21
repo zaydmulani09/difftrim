@@ -145,7 +145,7 @@ pub fn render(ui: &Ui, frame: usize, width: usize) -> Vec<String> {
         let icon = match l.state {
             LevelState::Done => "\x1b[32m✔\x1b[0m".to_string(),
             LevelState::Active => format!("\x1b[36m{}\x1b[0m", SPIN[frame % SPIN.len()]),
-            LevelState::Skipped => "\x1b[2m–\x1b[0m".to_string(),
+            LevelState::Skipped => "\x1b[2m·\x1b[0m".to_string(),
             LevelState::Waiting => "\x1b[2m○\x1b[0m".to_string(),
         };
         let (full, cur) = if l.state == LevelState::Waiting { (0, 0) } else {
