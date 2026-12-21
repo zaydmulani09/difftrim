@@ -291,7 +291,6 @@ fn def_res(lang: Lang) -> &'static [Regex] {
                 r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)",
                 r"^\s*type\s+([A-Za-z_]\w*)",
                 r"^\s*(?:var|const)\s+([A-Za-z_]\w*)",
-                r"^\s*([A-Za-z_]\w*)\s*(?:,\s*[A-Za-z_]\w*\s*)*:=",
                 r"^\s*([A-Z]\w*)\s+[\w\.\*\[\]]+\s*(?:`.*`)?\s*$",
             ])
         }),
@@ -299,7 +298,6 @@ fn def_res(lang: Lang) -> &'static [Regex] {
             mk(&[
                 r"\b(?:fn|struct|enum|trait|type|mod|union)\s+([A-Za-z_]\w*)",
                 r"\b(?:const|static)\s+(?:mut\s+)?([A-Za-z_]\w*)",
-                r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)",
                 r"macro_rules!\s*([A-Za-z_]\w*)",
             ])
         }),
@@ -307,14 +305,14 @@ fn def_res(lang: Lang) -> &'static [Regex] {
             mk(&[
                 r"^\s*(?:async\s+)?def\s+(\w+)",
                 r"^\s*class\s+(\w+)",
-                r"^\s*([A-Za-z_]\w*)\s*(?::[^=]*)?=[^=]",
+                r"^([A-Za-z_]\w*)\s*(?::[^=]*)?=[^=]",
             ])
         }),
         Lang::Js => JS.get_or_init(|| {
             mk(&[
                 r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)",
                 r"\bclass\s+([A-Za-z_$][\w$]*)",
-                r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)",
+                r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)",
                 r"\b(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)",
                 r"^\s*(?:static\s+)?(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{",
             ])
@@ -423,6 +421,26 @@ pub fn defs(line: &[u8], lang: Lang) -> Vec<String> {
     out
 }
 
+fn local_res() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"^\s*(?:(?:let|const|var)\s+(?:mut\s+)?)?\(?([A-Za-z_$][\w$]*)(?:\s*,\s*[A-Za-z_$][\w$]*)*\)?\s*(?::=|=[^=>]|:[^=:]*=[^=])").unwrap()
+    })
+}
+
+pub fn local_defs(line: &[u8]) -> Vec<String> {
+    let s = String::from_utf8_lossy(line);
+    let kw = keyword_set();
+    let mut out = Vec::new();
+    if let Some(c) = local_res().captures(&s) {
+        let id = c[1].to_string();
+        if !kw.contains(id.as_str()) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 pub fn idents(line: &[u8]) -> Vec<String> {
     let s = String::from_utf8_lossy(line);
     let kw = keyword_set();
@@ -447,11 +465,13 @@ impl DepGraph {
         for (i, (lang, hunk, lines)) in atom_lines.iter().enumerate() {
             let mut d: HashSet<String> = HashSet::new();
             let mut u: HashSet<String> = HashSet::new();
+            let mut ld: HashSet<String> = HashSet::new();
             for l in lines {
                 d.extend(defs(l, *lang));
+                ld.extend(local_defs(l));
                 u.extend(idents(l));
             }
-            for x in &d {
+            for x in d.iter().chain(ld.iter()) {
                 local.entry((*hunk, x.clone())).or_default().0.push(i);
             }
             for x in &u {

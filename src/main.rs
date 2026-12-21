@@ -56,7 +56,7 @@ struct Cli {
     split: Option<String>,
     #[arg(long, help = "Plain log output instead of the live view")]
     plain: bool,
-    #[arg(long, help = "Do not try identifier-based dependency closures on unresolved candidates")]
+    #[arg(long, help = "Turn off dependency grouping (identifier links, manifest pairs, repairs from error locations)")]
     no_deps: bool,
     #[arg(long, help = "Baseline for comparison: test every hunk on its own on top of base, then exit")]
     naive: bool,
@@ -690,7 +690,7 @@ fn run(cli: Cli) -> Result<i32, String> {
     let _ = writeln!(so);
     let _ = writeln!(
         so,
-        " \x1b[1mdifftrim:\x1b[0m the failure needs \x1b[1m{} {}\x1b[0m in {} {} ({} {}), out of {}",
+        " \x1b[1mdifftrim:\x1b[0m the failure needs \x1b[1m{} {}\x1b[0m in {} {} ({} {})\n           out of {}",
         lines,
         if lines == 1 { "line" } else { "lines" },
         files,
