@@ -356,6 +356,52 @@ impl ChangeSet {
         out
     }
 
+    pub fn find_file(&self, path: &str) -> Option<usize> {
+        let mut hit = None;
+        for (i, f) in self.files.iter().enumerate() {
+            for p in [&f.old_path, &f.new_path].into_iter().flatten() {
+                if p == path || p.ends_with(&format!("/{path}")) || path.ends_with(&format!("/{p}")) {
+                    if hit.is_some() && hit != Some(i) {
+                        return None;
+                    }
+                    hit = Some(i);
+                }
+            }
+        }
+        hit
+    }
+
+    pub fn origins(&self, f: usize, sel: &[bool]) -> Vec<Result<usize, usize>> {
+        let file = &self.files[f];
+        let mut lines: Vec<(usize, usize, usize)> = Vec::new();
+        for &a in &file.atoms {
+            if !sel[a] {
+                continue;
+            }
+            if let AtomKind::Lines { start, end, .. } = &self.atoms[a].kind {
+                lines.push((*start, *end, a));
+            }
+        }
+        lines.sort();
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        for (s, e, a) in &lines {
+            for b in pos.min(*s)..*s {
+                out.push(Ok(b));
+            }
+            if let AtomKind::Lines { new, .. } = &self.atoms[*a].kind {
+                for _ in new {
+                    out.push(Err(*a));
+                }
+            }
+            pos = pos.max(*e);
+        }
+        for b in pos.min(file.base_lines.len())..file.base_lines.len() {
+            out.push(Ok(b));
+        }
+        out
+    }
+
     pub fn atom_lines(&self, a: usize) -> Vec<Vec<u8>> {
         let at = &self.atoms[a];
         let f = &self.files[at.file];

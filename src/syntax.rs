@@ -331,10 +331,85 @@ fn def_res(lang: Lang) -> &'static [Regex] {
     }
 }
 
+fn import_res() -> &'static [Regex; 6] {
+    static R: OnceLock<[Regex; 6]> = OnceLock::new();
+    R.get_or_init(|| {
+        [
+            Regex::new(r#"^\s*(?:import\s+)?(?:([A-Za-z_]\w*)\s+)?"([^"]+)"\s*\)?\s*$"#).unwrap(),
+            Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(.+?);?\s*$").unwrap(),
+            Regex::new(r"^\s*from\s+\S+\s+import\s+\(?(.+?)\)?\s*$").unwrap(),
+            Regex::new(r"^\s*import\s+([\w., ]+?)\s*$").unwrap(),
+            Regex::new(r"^\s*import\s+(.+?)\s+from\s").unwrap(),
+            Regex::new(r"\bas\s+([A-Za-z_$][\w$]*)").unwrap(),
+        ]
+    })
+}
+
+fn import_defs(s: &str, lang: Lang) -> Vec<String> {
+    let r = import_res();
+    let mut out = Vec::new();
+    let names = |part: &str| -> Vec<String> {
+        part.split(',')
+            .filter_map(|item| {
+                let item = item.trim();
+                if let Some(c) = r[5].captures(item) {
+                    return Some(c[1].to_string());
+                }
+                ident_re().find_iter(item).last().map(|m| m.as_str().to_string())
+            })
+            .collect()
+    };
+    match lang {
+        Lang::Go => {
+            if let Some(c) = r[0].captures(s) {
+                if let Some(a) = c.get(1) {
+                    out.push(a.as_str().to_string());
+                } else {
+                    let segs: Vec<&str> = c[2].split('/').collect();
+                    let mut last = segs.last().copied().unwrap_or("");
+                    if segs.len() > 1 && last.len() > 1 && last.starts_with('v') && last[1..].chars().all(|ch| ch.is_ascii_digit()) {
+                        last = segs[segs.len() - 2];
+                    }
+                    out.push(last.replace(['-', '.'], "_"));
+                }
+            }
+        }
+        Lang::Rust => {
+            if let Some(c) = r[1].captures(s) {
+                let body = c[1].to_string();
+                match (body.find('{'), body.rfind('}')) {
+                    (Some(a), Some(b)) if b > a => out.extend(names(&body[a + 1..b])),
+                    _ => out.extend(names(&body.replace("::", " "))),
+                }
+            }
+        }
+        Lang::Python => {
+            if let Some(c) = r[2].captures(s) {
+                out.extend(names(&c[1]));
+            } else if let Some(c) = r[3].captures(s) {
+                for item in c[1].split(',') {
+                    let item = item.trim();
+                    match r[5].captures(item) {
+                        Some(a) => out.push(a[1].to_string()),
+                        None => out.extend(item.split('.').next().map(|x| x.to_string())),
+                    }
+                }
+            }
+        }
+        Lang::Js => {
+            if let Some(c) = r[4].captures(s) {
+                out.extend(names(&c[1].replace(['{', '}', '*'], ",")));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 pub fn defs(line: &[u8], lang: Lang) -> Vec<String> {
     let s = String::from_utf8_lossy(line);
     let kw = keyword_set();
-    let mut out = Vec::new();
+    let mut out: Vec<String> = import_defs(&s, lang).into_iter().filter(|x| !x.is_empty() && !kw.contains(x.as_str())).collect();
     for re in def_res(lang) {
         if let Some(c) = re.captures(&s) {
             if let Some(m) = c.get(1) {
@@ -429,6 +504,16 @@ impl DepGraph {
         }
     }
 
+    pub fn link_all(&mut self, atoms: &[usize]) {
+        for &a in atoms {
+            for &b in atoms {
+                if a != b && !self.adj[a].contains(&b) {
+                    self.adj[a].push(b);
+                }
+            }
+        }
+    }
+
     pub fn closure(&self, seed: &[usize], universe: &HashSet<usize>) -> Vec<usize> {
         let mut seen: HashSet<usize> = seed.iter().copied().collect();
         let mut stack: Vec<usize> = seed.to_vec();
@@ -479,6 +564,18 @@ mod tests {
         let p = split_hunk(Lang::Python, 0, &[], &new);
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].new.len(), 3);
+    }
+
+    #[test]
+    fn imports_define_names() {
+        assert_eq!(defs(b"\t\"path/filepath\"\n", Lang::Go), vec!["filepath"]);
+        assert_eq!(defs(b"import yaml \"gopkg.in/yaml.v3\"\n", Lang::Go), vec!["yaml"]);
+        assert_eq!(defs(b"\t\"github.com/x/y/v2\"\n", Lang::Go), vec!["y"]);
+        assert_eq!(defs(b"use std::collections::{HashMap, HashSet};\n", Lang::Rust), vec!["HashMap", "HashSet"]);
+        assert_eq!(defs(b"use crate::diff::ChangeSet;\n", Lang::Rust), vec!["ChangeSet"]);
+        assert_eq!(defs(b"from fx import flaky, m0 as base\n", Lang::Python), vec!["flaky", "base"]);
+        assert_eq!(defs(b"import os, numpy as np\n", Lang::Python), vec!["os", "np"]);
+        assert_eq!(defs(b"import { a, b as c } from './x';\n", Lang::Js), vec!["a", "c"]);
     }
 
     #[test]

@@ -12,6 +12,9 @@ pub trait Oracle {
     fn cached(&self, atoms: &[usize]) -> Option<Outcome>;
     fn run_batch(&mut self, sets: Vec<Vec<usize>>) -> Vec<Outcome>;
     fn closure(&self, atoms: &[usize], universe: &HashSet<usize>) -> Option<Vec<usize>>;
+    fn repair(&self, _atoms: &[usize], _universe: &HashSet<usize>) -> Option<Vec<usize>> {
+        None
+    }
     fn progress(&mut self, _units: usize, _granularity: usize) {}
     fn closure_tried(&mut self) {}
     fn note_cache_hit(&mut self) {}
@@ -158,38 +161,64 @@ pub fn ddmin<O: Oracle>(o: &mut O, units: Vec<Unit>, deps: Deps) -> Vec<Unit> {
             n = if i < chunks.len() { start_n } else { (n - 1).max(2) };
             continue;
         }
-        if deps == Deps::OnDemand {
+        if deps != Deps::Off {
             let mut extra: Vec<Vec<usize>> = Vec::new();
+            let mut seen: HashSet<Vec<usize>> = sets.iter().cloned().collect();
             for (k, r) in res.iter().enumerate() {
                 if *r != Some(Outcome::Unresolved) {
                     continue;
                 }
-                let cand = if k < chunks.len() {
-                    match o.closure(&sets[k], &universe) {
-                        Some(c) => c,
-                        None => continue,
-                    }
-                } else {
-                    match &closed[k - chunks.len()] {
-                        Some(c) => minus(&all_atoms, c),
-                        None => continue,
-                    }
-                };
-                if cand.is_empty() || cand.len() >= universe.len() || cand == sets[k] || extra.contains(&cand) {
-                    continue;
+                let mut cands: Vec<Vec<usize>> = Vec::new();
+                if let Some(rp) = o.repair(&sets[k], &universe) {
+                    cands.push(rp);
                 }
-                extra.push(cand);
+                if deps == Deps::OnDemand {
+                    if k < chunks.len() {
+                        if let Some(c) = o.closure(&sets[k], &universe) {
+                            cands.push(c);
+                        }
+                    } else if let Some(c) = &closed[k - chunks.len()] {
+                        cands.push(minus(&all_atoms, c));
+                    }
+                }
+                for c in cands {
+                    if !c.is_empty() && c.len() < universe.len() && seen.insert(c.clone()) {
+                        extra.push(c);
+                    }
+                }
             }
-            if !extra.is_empty() {
+            let mut found = None;
+            for _round in 0..3 {
+                if extra.is_empty() {
+                    break;
+                }
                 extra.sort_by_key(|c| c.len());
+                extra.truncate(o.jobs().max(2) * 2);
                 for _ in 0..extra.len() {
                     o.closure_tried();
                 }
-                if let (Some(i), _) = first_fail(o, &extra) {
-                    cur = restrict(&cur, &extra[i]);
-                    n = start_n;
-                    continue;
+                let (hit, eres) = first_fail(o, &extra);
+                if let Some(i) = hit {
+                    found = Some(extra[i].clone());
+                    break;
                 }
+                let mut next = Vec::new();
+                for (k, r) in eres.iter().enumerate() {
+                    if *r != Some(Outcome::Unresolved) {
+                        continue;
+                    }
+                    if let Some(rp) = o.repair(&extra[k], &universe) {
+                        if !rp.is_empty() && rp.len() < universe.len() && seen.insert(rp.clone()) {
+                            next.push(rp);
+                        }
+                    }
+                }
+                extra = next;
+            }
+            if let Some(f) = found {
+                cur = restrict(&cur, &f);
+                n = start_n;
+                continue;
             }
         }
         if n >= cur.len() {

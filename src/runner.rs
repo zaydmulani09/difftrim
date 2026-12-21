@@ -23,6 +23,7 @@ pub struct Sig {
 
 #[derive(Clone, Debug)]
 pub struct Raw {
+    pub locs: Vec<(String, usize)>,
     pub code: i32,
     pub matched: bool,
     pub timed_out: bool,
@@ -159,7 +160,7 @@ pub fn run_command(dir: &Path, worker: usize, s: &Settings) -> Raw {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            return Raw { code: 127, matched: false, timed_out: false, secs: 0.0, tail: format!("cannot start command: {e}") }
+            return Raw { locs: Vec::new(), code: 127, matched: false, timed_out: false, secs: 0.0, tail: format!("cannot start command: {e}") }
         }
     };
     let pid = child.id();
@@ -218,7 +219,44 @@ pub fn run_command(dir: &Path, worker: usize, s: &Settings) -> Raw {
         }
         t[c..].to_string()
     };
-    Raw { code, matched, timed_out, secs: start.elapsed().as_secs_f64(), tail }
+    let locs = if code != 0 && !timed_out { error_locations(&text, dir) } else { Vec::new() };
+    Raw { locs, code, matched, timed_out, secs: start.elapsed().as_secs_f64(), tail }
+}
+
+fn loc_res() -> &'static [Regex; 3] {
+    static R: std::sync::OnceLock<[Regex; 3]> = std::sync::OnceLock::new();
+    R.get_or_init(|| {
+        [
+            Regex::new(r"([A-Za-z0-9_./@+-]+\.[A-Za-z0-9]+):(\d+)(?::\d+)?").unwrap(),
+            Regex::new(r#"File "([^"]+)", line (\d+)"#).unwrap(),
+            Regex::new(r"([A-Za-z0-9_./@+-]+\.[A-Za-z0-9]+)\((\d+),\d+\)").unwrap(),
+        ]
+    })
+}
+
+pub fn error_locations(text: &str, dir: &Path) -> Vec<(String, usize)> {
+    let prefix = format!("{}/", dir.display());
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for re in loc_res() {
+        for c in re.captures_iter(text) {
+            let mut p = c[1].to_string();
+            if let Some(rest) = p.strip_prefix(&prefix) {
+                p = rest.to_string();
+            }
+            let p = p.trim_start_matches("./").to_string();
+            let Ok(line) = c[2].parse::<usize>() else { continue };
+            if line == 0 || p.starts_with('/') {
+                continue;
+            }
+            if !out.contains(&(p.clone(), line)) {
+                out.push((p, line));
+            }
+            if out.len() >= 40 {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 impl Pool {
@@ -282,7 +320,7 @@ impl Pool {
                     }
                     let (raw, outcome, runs) = if let Some(x) = err {
                         (
-                            Raw { code: -2, matched: false, timed_out: false, secs: 0.0, tail: x },
+                            Raw { locs: Vec::new(), code: -2, matched: false, timed_out: false, secs: 0.0, tail: x },
                             Some(Outcome::Unresolved),
                             0,
                         )

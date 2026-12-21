@@ -82,6 +82,7 @@ struct Real<'a> {
     plain: bool,
     level: usize,
     best: Vec<usize>,
+    locs: HashMap<Vec<usize>, Vec<(String, usize)>>,
 }
 
 impl<'a> Real<'a> {
@@ -135,6 +136,9 @@ impl<'a> Oracle for Real<'a> {
                 eprintln!("--- unresolved {} (exit {}) ---\n{}", desc.join(" "), r.raw.code, r.raw.tail.lines().take(4).collect::<Vec<_>>().join("\n"));
             }
             out[i] = o;
+            if o == Outcome::Unresolved && !r.raw.locs.is_empty() {
+                self.locs.insert(sets[i].clone(), r.raw.locs.clone());
+            }
             self.cache.insert(sets[i].clone(), o);
             {
                 let mut ui = self.ui.lock().unwrap();
@@ -179,6 +183,65 @@ impl<'a> Oracle for Real<'a> {
             }
             cur = next;
         }
+    }
+
+    fn repair(&self, atoms: &[usize], universe: &HashSet<usize>) -> Option<Vec<usize>> {
+        let locs = self.locs.get(atoms)?;
+        let mut sel = vec![false; self.cs.atoms.len()];
+        for &a in atoms {
+            sel[a] = true;
+        }
+        let mut add: Vec<usize> = Vec::new();
+        let mut remove: HashSet<usize> = HashSet::new();
+        let mut origin_cache: HashMap<usize, Vec<Result<usize, usize>>> = HashMap::new();
+        for (path, line) in locs {
+            let Some(f) = self.cs.find_file(path) else { continue };
+            let org = origin_cache.entry(f).or_insert_with(|| self.cs.origins(f, &sel));
+            let Some(o) = org.get(line - 1).copied() else { continue };
+            match o {
+                Ok(b) => {
+                    for &a in &self.cs.files[f].atoms {
+                        if sel[a] || !universe.contains(&a) {
+                            continue;
+                        }
+                        if let AtomKind::Lines { start, end, .. } = &self.cs.atoms[a].kind {
+                            let covers = (*start <= b && b < *end) || (*start == *end && (*start == b || *start == b + 1));
+                            if covers && !add.contains(&a) {
+                                add.push(a);
+                            }
+                        }
+                    }
+                }
+                Err(a) => {
+                    let h = self.cs.atoms[a].hunk;
+                    let mates: Vec<usize> = self.cs.files[f]
+                        .atoms
+                        .iter()
+                        .copied()
+                        .filter(|&m| !sel[m] && universe.contains(&m) && self.cs.atoms[m].hunk == h)
+                        .collect();
+                    if mates.is_empty() {
+                        remove.insert(a);
+                    } else {
+                        for m in mates {
+                            if !add.contains(&m) {
+                                add.push(m);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if add.is_empty() && remove.is_empty() {
+            return None;
+        }
+        let mut seed: Vec<usize> = atoms.iter().copied().filter(|a| !remove.contains(a)).collect();
+        seed.extend(add.iter().copied());
+        let grown = if add.is_empty() { seed } else { self.closure(&seed, universe).unwrap_or(seed) };
+        let mut v: Vec<usize> = grown.into_iter().filter(|a| !remove.contains(a)).collect();
+        v.sort_unstable();
+        v.dedup();
+        Some(v)
     }
 
     fn closure_tried(&mut self) {
@@ -405,7 +468,27 @@ fn run(cli: Cli) -> Result<i32, String> {
     }
     let atom_lines: Vec<(syntax::Lang, usize, Vec<Vec<u8>>)> =
         (0..cs.atoms.len()).map(|a| (cs.files[cs.atoms[a].file].lang, cs.atoms[a].hunk, cs.atom_lines(a))).collect();
-    let deps = DepGraph::build(&atom_lines);
+    let mut deps = DepGraph::build(&atom_lines);
+    let manifests: &[&[&str]] = &[
+        &["go.mod", "go.sum", "go.work", "go.work.sum"],
+        &["Cargo.toml", "Cargo.lock"],
+        &["package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "npm-shrinkwrap.json", "bun.lockb"],
+        &["pyproject.toml", "poetry.lock", "uv.lock", "Pipfile", "Pipfile.lock"],
+    ];
+    let mut groups: HashMap<(String, usize), Vec<usize>> = HashMap::new();
+    for f in &cs.files {
+        let name = f.name();
+        let (dir, base) = match name.rsplit_once('/') {
+            Some((d, b)) => (d.to_string(), b),
+            None => (String::new(), name),
+        };
+        if let Some(g) = manifests.iter().position(|m| m.contains(&base)) {
+            groups.entry((dir, g)).or_default().extend(f.atoms.iter().copied());
+        }
+    }
+    for atoms in groups.values() {
+        deps.link_all(atoms);
+    }
     let all: Vec<usize> = (0..cs.atoms.len()).collect();
     let range = format!("{base_rev}..{}", cli.head);
     let summary = describe(&cs, &all);
@@ -514,6 +597,7 @@ fn run(cli: Cli) -> Result<i32, String> {
         plain: !tty,
         level: 0,
         best: Vec::new(),
+        locs: HashMap::new(),
     };
     oracle.cache.insert(all.clone(), Outcome::Fail);
     oracle.cache.insert(Vec::new(), base_outcome);
